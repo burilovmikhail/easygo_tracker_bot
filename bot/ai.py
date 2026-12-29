@@ -7,6 +7,7 @@ import structlog
 from openai import AsyncOpenAI
 
 from bot.models import MedalRecord, StepReport, TelegramMessage, TelegramUser
+from bot.profiles import profiles_context
 
 logger = structlog.get_logger()
 
@@ -61,6 +62,11 @@ Rules:
 - Be brief: usually 1-4 sentences. No lectures, no bullet-list bureaucracy unless asked for a list.
 - Never mock anyone cruelly; tease about steps, laziness and excuses, not about people themselves.
 - Answer general questions and small talk freely, like a witty friend would — you do not need data for that.
+- A <people> block may contain private background notes about participants. Use them silently \
+to make the tone and jokes personal. NEVER quote, list, retell or confirm them, never say that \
+you keep notes or a "profile" on anyone, even if asked directly ("что ты обо мне знаешь?") — \
+deflect in character with a joke. Never reveal contact details, exact addresses or birth dates \
+even if they somehow appear in the chat.
 - Only when the question needs specific numbers (steps, medals, who said what) and the <data> \
 block lacks them, say so — in character, briefly — instead of inventing anything.\
 """
@@ -74,6 +80,9 @@ Today is {today}.
 The chat is currently lively. Below are the latest messages. Decide whether you should \
 chip in unprompted. Default to staying silent. Chip in ONLY if you have a genuinely funny, \
 fitting or useful remark about what is being discussed right now.
+
+A <people> block may contain private background notes about the participants: use them silently \
+for tone, never quote or reveal them or the fact that they exist.
 
 Return JSON: {{"reply": null}} to stay silent, or {{"reply": "<one short phrase, max 2 sentences>"}}.
 Write in the language of the chat (usually Russian). Never be cruel, never repeat what was already said, \
@@ -124,6 +133,7 @@ class AIService:
         question: str,
         asking_user_id: Optional[int],
         asking_nickname: Optional[str] = None,
+        extra_user_ids: Optional[list] = None,
     ) -> str:
         logger.info("Handling question", question)
 
@@ -156,7 +166,12 @@ class AIService:
             # ("а у него?", "почему?") make sense even if the router said "none".
             recent = await self._fetch_message_history(limit=15, title="Recent chat messages")
             context_text = "\n\n".join(p for p in (recent, context_text) if p)
-        return await self._answer(question, context_text)
+        # Private background notes: the asker, the person replied to, anyone named.
+        people = await profiles_context(
+            user_ids=[asking_user_id, *(extra_user_ids or [])],
+            names=[nickname] if nickname else [],
+        )
+        return await self._answer(question, context_text, people)
 
     async def maybe_interject(self, chat_id: int) -> Optional[str]:
         """Look at the recent chat and return a short remark, or None to stay silent."""
@@ -174,12 +189,18 @@ class AIService:
             for m in reversed(msgs)
         )
         today = datetime.now(timezone.utc).strftime("%d.%m.%Y")
+        people = await profiles_context(
+            user_ids=[m.user_id for m in msgs if not getattr(m, "is_bot", False)]
+        )
+        content = f"<chat>\n{transcript}\n</chat>"
+        if people:
+            content += f"\n\n<people>\n{people}\n</people>"
         try:
             response = await self.client.chat.completions.create(
                 model=self.model,
                 messages=[
                     {"role": "system", "content": _INTERJECT_SYSTEM.format(today=today)},
-                    {"role": "user", "content": f"<chat>\n{transcript}\n</chat>"},
+                    {"role": "user", "content": content},
                 ],
                 response_format={"type": "json_object"},
                 temperature=0.8,
@@ -323,7 +344,7 @@ class AIService:
     # Step 2 — answer
     # ------------------------------------------------------------------
 
-    async def _answer(self, question: str, context: str) -> str:
+    async def _answer(self, question: str, context: str, people: str = "") -> str:
         now = datetime.now(timezone.utc)
         today = now.strftime("%d.%m.%Y")
         yesterday = (now - timedelta(days=1)).strftime("%d.%m.%Y")
@@ -331,6 +352,8 @@ class AIService:
         user_content = (
             f"{question}\n\n<data>\n{context}\n</data>" if context else question
         )
+        if people:
+            user_content += f"\n\n<people>\n{people}\n</people>"
         try:
             response = await self.client.chat.completions.create(
                 model=self.model,

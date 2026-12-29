@@ -74,6 +74,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             username=message.from_user.username if message.from_user else None,
             text=text,
             date=message.date,
+            reply_to_user_id=(
+                message.reply_to_message.from_user.id
+                if message.reply_to_message and message.reply_to_message.from_user
+                else None
+            ),
         ).insert()
     except Exception as exc:
         logger.error("Failed to save message to MongoDB", error=str(exc))
@@ -367,7 +372,12 @@ async def _handle_ai_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 "Failed to resolve asking user nickname", error=str(exc))
 
     try:
-        answer = await ai_service.handle_question(question, user_id, asking_nickname)
+        extra_ids = []
+        if replied is not None and replied.from_user and replied.from_user.id != context.bot.id:
+            extra_ids.append(replied.from_user.id)
+        answer = await ai_service.handle_question(
+            question, user_id, asking_nickname, extra_user_ids=extra_ids
+        )
     except Exception as exc:
         logger.error("AI query failed", error=str(exc))
         answer = "Произошла ошибка при обращении к ИИ."

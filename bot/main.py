@@ -9,7 +9,8 @@ from bot.database import MongoDB
 from bot.disk_monitor import check_disk_space_job
 from bot.handlers import handle_message
 from bot.medals import assign_medals_job
-from bot.models import TelegramMessage, TelegramUser, StepReport, MedalRecord
+from bot.models import TelegramMessage, TelegramUser, StepReport, MedalRecord, UserProfile
+from bot.profiles import update_profiles_job
 from bot.sheets import SheetsService
 from bot.utils.logger import setup_logging
 
@@ -24,7 +25,7 @@ async def startup(application: Application) -> None:
 
     await MongoDB.connect(
         mongodb_uri=settings.mongodb_uri,
-        document_models=[TelegramMessage, TelegramUser, StepReport, MedalRecord],
+        document_models=[TelegramMessage, TelegramUser, StepReport, MedalRecord, UserProfile],
     )
 
     application.bot_data["sheets_service"] = SheetsService(
@@ -58,6 +59,17 @@ async def startup(application: Application) -> None:
         interval_minutes=settings.disk_check_interval_minutes,
         threshold_mb=settings.disk_free_threshold_mb,
     )
+
+    if settings.openai_api_key and settings.profiles_enabled:
+        application.job_queue.run_repeating(
+            update_profiles_job,
+            interval=settings.profile_check_interval_minutes * 60,
+            first=300,
+        )
+        logger.info(
+            "Profile update check scheduled",
+            interval_minutes=settings.profile_check_interval_minutes,
+        )
 
     logger.info("Startup complete")
 

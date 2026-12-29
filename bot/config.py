@@ -54,6 +54,16 @@ class Settings(BaseSettings):
     # Minimum pause between two evaluations (whether or not the bot spoke up)
     ai_interject_cooldown_minutes: int = 10
 
+    # Internal user portraits. A cheap hourly check; the LLM is only called when
+    # someone accumulated enough new messages (or a day passed and they were active).
+    profiles_enabled: bool = True
+    profile_check_interval_minutes: int = 60
+    profile_min_messages: int = 50
+    profile_first_min_messages: int = 15
+    profile_max_age_hours: float = 20  # messages expire after 24 h, stay below that
+    profile_daily_min_messages: int = 10
+    profile_max_users_per_run: int = 8
+
     # Disk space monitoring (alerts go to REPORT_CHANNEL_ID)
     disk_check_path: str = "."
     disk_free_threshold_mb: int = 100

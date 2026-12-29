@@ -16,6 +16,7 @@ class TelegramMessage(Document):
     text: str
     date: datetime
     is_bot: bool = False
+    reply_to_user_id: Optional[int] = None
 
     class Settings:
         name = "messages"
@@ -35,6 +36,25 @@ class TelegramUser(Document):
 
     class Settings:
         name = "users"
+        indexes = [
+            IndexModel([("user_id", ASCENDING)], unique=True),
+        ]
+
+
+class UserProfile(Document):
+    """Internal mini-portrait of a chat participant, built from how others talk
+    to/about them. Never shown to users, only fed to the AI as background."""
+
+    user_id: int
+    username: Optional[str] = None
+    nickname: Optional[str] = None
+    # Forms of the name that other people use for this person
+    names: list[str] = []
+    summary: str = ""
+    updated_at: Optional[datetime] = None
+
+    class Settings:
+        name = "user_profiles"
         indexes = [
             IndexModel([("user_id", ASCENDING)], unique=True),
         ]
