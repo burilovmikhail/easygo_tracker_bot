@@ -173,7 +173,9 @@ Edit `.env`:
 | `DISK_CHECK_INTERVAL_MINUTES` | — | `5` | How often to check free space |
 | `DISK_ALERT_REPEAT_MINUTES` | — | `60` | Minimum interval between repeated alerts while space stays low |
 | `OPENAI_API_KEY` | — | *(disabled)* | Enables the AI assistant feature |
-| `OPENAI_MODEL` | — | `gpt-4o-mini` | OpenAI model to use |
+| `OPENAI_MODEL` | — | `gpt-4o-mini` | Model used to answer questions |
+| `OPENAI_CLASSIFIER_MODEL` | — | `OPENAI_MODEL` | Cheaper model for the context-routing step |
+| `OPENAI_BASE_URL` | — | *(OpenAI)* | OpenAI-compatible endpoint, e.g. `https://openrouter.ai/api/v1` |
 | `LOG_LEVEL` | — | `INFO` | `INFO` or `DEBUG` |
 
 ### 3. Run

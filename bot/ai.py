@@ -51,9 +51,16 @@ Be concise and precise. If the provided data is insufficient to answer, say so c
 
 
 class AIService:
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini") -> None:
-        self.client = AsyncOpenAI(api_key=api_key)
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gpt-4o-mini",
+        classifier_model: Optional[str] = None,
+        base_url: Optional[str] = None,
+    ) -> None:
+        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
         self.model = model
+        self.classifier_model = classifier_model or model
 
     async def handle_question(
         self,
@@ -101,7 +108,7 @@ class AIService:
         system = _CLASSIFIER_SYSTEM.format(asking_hint=hint)
         try:
             response = await self.client.chat.completions.create(
-                model=self.model,
+                model=self.classifier_model,
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": question},

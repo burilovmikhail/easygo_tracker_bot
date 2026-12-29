@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     # OpenAI
     openai_api_key: Optional[str] = None
     openai_model: str = "gpt-4o-mini"
+    # Optional: separate (cheaper) model for the context-classifier step.
+    openai_classifier_model: Optional[str] = None
+    # Optional: OpenAI-compatible endpoint, e.g. https://openrouter.ai/api/v1
+    openai_base_url: Optional[str] = None
 
     # Disk space monitoring (alerts go to REPORT_CHANNEL_ID)
     disk_check_path: str = "."

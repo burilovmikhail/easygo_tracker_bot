@@ -36,6 +36,8 @@ async def startup(application: Application) -> None:
         application.bot_data["ai_service"] = AIService(
             api_key=settings.openai_api_key,
             model=settings.openai_model,
+            classifier_model=settings.openai_classifier_model,
+            base_url=settings.openai_base_url,
         )
         logger.info("AIService initialised", model=settings.openai_model)
     else:
