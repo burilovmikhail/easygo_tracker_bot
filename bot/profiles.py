@@ -7,6 +7,7 @@ for the AI and must never be shown to users.
 
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
@@ -88,11 +89,36 @@ async def run_profile_update(ai) -> int:
     profiles = {p.user_id: p for p in await UserProfile.find_all().to_list()}
     updated_at = {uid: naive_utc(p.updated_at) for uid, p in profiles.items()}
 
+    # Who is who by @username, so mentions can be attributed. Profiles cover
+    # people who were quiet today and have no messages in the window.
+    usernames = {p.user_id: p.username for p in profiles.values() if p.username}
+    usernames.update({m.user_id: m.username for m in humans if m.username})
+    ids_by_username = {u.casefold(): uid for uid, u in usernames.items()}
+
+    # Activity that feeds a person's portrait: their own messages AND messages
+    # addressed to them (replies, @mentions) — names live in other people's words.
     new_counts: dict[int, int] = {}
-    for m in humans:
-        last = updated_at.get(m.user_id)
+
+    bot_ids = {m.user_id for m in msgs if m.is_bot}
+
+    def _bump(uid: Optional[int], m) -> None:
+        if uid is None or uid in bot_ids:
+            return
+        last = updated_at.get(uid)
         if last is None or naive_utc(m.date) > last:
-            new_counts[m.user_id] = new_counts.get(m.user_id, 0) + 1
+            new_counts[uid] = new_counts.get(uid, 0) + 1
+
+    for m in humans:
+        _bump(m.user_id, m)
+        targets = set()
+        if m.reply_to_user_id is not None and m.reply_to_user_id != m.user_id:
+            targets.add(m.reply_to_user_id)
+        for handle in re.findall(r"@(\w+)", m.text):
+            uid = ids_by_username.get(handle.casefold())
+            if uid is not None and uid != m.user_id:
+                targets.add(uid)
+        for uid in targets:
+            _bump(uid, m)
 
     candidates = select_candidates(
         new_counts,
@@ -107,8 +133,8 @@ async def run_profile_update(ai) -> int:
     if not candidates:
         return 0
 
-    usernames = {m.user_id: m.username for m in humans if m.username}
-    users = await TelegramUser.find({"user_id": {"$in": list({m.user_id for m in humans})}}).to_list()
+    known_ids = {m.user_id for m in humans} | {m.reply_to_user_id for m in msgs if m.reply_to_user_id} | set(candidates)
+    users = await TelegramUser.find({"user_id": {"$in": list(known_ids)}}).to_list()
     nicks = {u.user_id: u.nickname for u in users}
 
     lines = []
@@ -116,7 +142,7 @@ async def run_profile_update(ai) -> int:
         who = "[bot]" if m.is_bot else _display(m.user_id, usernames, nicks)
         uid = "" if m.is_bot else f" [id={m.user_id}]"
         reply = (
-            f" (reply to @{usernames.get(m.reply_to_user_id) or '?'})"
+            f" (reply to {_display(m.reply_to_user_id, usernames, nicks)})"
             if m.reply_to_user_id is not None
             else ""
         )
