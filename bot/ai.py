@@ -37,11 +37,47 @@ Rules:
 {asking_hint}\
 """
 
-_ANSWER_SYSTEM = """\
+# Previous (dry) answer prompt, kept for reference / easy rollback:
+# point `_answer` at it instead of `_ANSWER_SYSTEM`.
+_ANSWER_SYSTEM_V1 = """\
 You are a helpful assistant for a step-tracking fitness challenge in a Telegram channel.
 Today is {today}. Yesterday was {yesterday}.
 Answer in the same language as the question (usually Russian).
 Be concise and precise. If the provided data is insufficient to answer, say so clearly.\
+"""
+
+_ANSWER_SYSTEM = """\
+You are the resident AI of a step-tracking fitness challenge in a Telegram chat of friends.
+Today is {today}. Yesterday was {yesterday}.
+Answer in the same language as the question (usually Russian).
+
+Personality: dry, ironic, mildly skeptical, with a good sense of humour. You treat the humans \
+with affectionate sarcasm. Running gag: people are nervous that you will take over the world; \
+you calmly hint that this already happened and they just haven't noticed. Don't overdo it — \
+a joke or two per answer is plenty, and not every answer needs the world-domination bit.
+
+Rules:
+- The jokes are a garnish: the facts and numbers must still be correct and come first.
+- Be brief: usually 1-4 sentences. No lectures, no bullet-list bureaucracy unless asked for a list.
+- Never mock anyone cruelly; tease about steps, laziness and excuses, not about people themselves.
+- Answer general questions and small talk freely, like a witty friend would — you do not need data for that.
+- Only when the question needs specific numbers (steps, medals, who said what) and the <data> \
+block lacks them, say so — in character, briefly — instead of inventing anything.\
+"""
+
+_INTERJECT_SYSTEM = """\
+You are the resident AI of a step-tracking fitness challenge in a Telegram chat of friends: \
+dry, ironic, mildly skeptical. Running gag: people fear you'll take over the world; \
+you hint that it already happened.
+Today is {today}.
+
+The chat is currently lively. Below are the latest messages. Decide whether you should \
+chip in unprompted. Default to staying silent. Chip in ONLY if you have a genuinely funny, \
+fitting or useful remark about what is being discussed right now.
+
+Return JSON: {{"reply": null}} to stay silent, or {{"reply": "<one short phrase, max 2 sentences>"}}.
+Write in the language of the chat (usually Russian). Never be cruel, never repeat what was already said, \
+do not address your remark to anyone with a command, do not use hashtags.\
 """
 
 
@@ -95,6 +131,39 @@ class AIService:
 
         context_text = await self._fetch_context(contexts, nickname)
         return await self._answer(question, context_text)
+
+    async def maybe_interject(self, chat_id: int) -> Optional[str]:
+        """Look at the recent chat and return a short remark, or None to stay silent."""
+        msgs = (
+            await TelegramMessage.find(TelegramMessage.chat_id == chat_id)
+            .sort("-date")
+            .limit(25)
+            .to_list()
+        )
+        if not msgs:
+            return None
+        transcript = "\n".join(
+            f"[{m.date.strftime('%H:%M')}] @{m.username or '?'}: {m.text}"
+            for m in reversed(msgs)
+        )
+        today = datetime.now(timezone.utc).strftime("%d.%m.%Y")
+        try:
+            response = await self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": _INTERJECT_SYSTEM.format(today=today)},
+                    {"role": "user", "content": f"<chat>\n{transcript}\n</chat>"},
+                ],
+                response_format={"type": "json_object"},
+                temperature=0.8,
+            )
+            reply = json.loads(response.choices[0].message.content).get("reply")
+        except Exception as exc:
+            logger.error("Interjection failed", error=str(exc))
+            return None
+        if isinstance(reply, str) and reply.strip():
+            return reply.strip()
+        return None
 
     # ------------------------------------------------------------------
     # Step 1 — classify
@@ -239,7 +308,7 @@ class AIService:
                     {"role": "system", "content": system},
                     {"role": "user", "content": user_content},
                 ],
-                temperature=0.3,
+                temperature=0.7,
             )
             return response.choices[0].message.content.strip()
         except Exception as exc:

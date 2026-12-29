@@ -46,6 +46,14 @@ class Settings(BaseSettings):
     # Optional: OpenAI-compatible endpoint, e.g. https://openrouter.ai/api/v1
     openai_base_url: Optional[str] = None
 
+    # Unprompted AI interjections during lively chat. Cheap trigger first
+    # (>= N messages within the window), the LLM is only asked after that.
+    ai_interject_enabled: bool = True
+    ai_interject_messages: int = 10
+    ai_interject_window_seconds: int = 60
+    # Minimum pause between two evaluations (whether or not the bot spoke up)
+    ai_interject_cooldown_minutes: int = 10
+
     # Disk space monitoring (alerts go to REPORT_CHANNEL_ID)
     disk_check_path: str = "."
     disk_free_threshold_mb: int = 100

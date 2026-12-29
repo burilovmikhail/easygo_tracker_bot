@@ -1,6 +1,8 @@
 import asyncio
 import random
 import re
+import time
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -22,6 +24,12 @@ _VLADIVOSTOK_TZ = timezone(timedelta(hours=10))
 
 # Upper bound on the number of days in a range report ("21.06-24.06 ...")
 _MAX_RANGE_DAYS = 31
+
+# chat_id -> monotonic timestamps of recent messages (cheap activity trigger)
+_recent_activity: dict[int, deque] = defaultdict(deque)
+# chat_id -> monotonic time of the last interjection evaluation
+_last_interject_eval: dict[int, float] = {}
+_background_tasks: set = set()
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +72,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     except Exception as exc:
         logger.error("Failed to save message to MongoDB", error=str(exc))
 
+    _record_activity(message.chat_id)
+
     text_lower = text.lower()
     if "#отчет" in text_lower or "#отчёт" in text_lower:
         await _handle_report(update, context, text)
@@ -71,7 +81,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await _react_ai_insult(update, context)
     elif re.search(r'ии[\s\-]*(лапочка|умничка|молодец|красавчик|красавица|умник|супер|класс)', text_lower):
         await _react_ai_compliment(update, context)
-    elif _is_bot_mentioned(message, context.bot.username):
+    elif _is_bot_mentioned(message, context.bot.username, context.bot.id):
         if "today-top" in text_lower:
             await _handle_today_top(update, context)
         elif "month-top" in text_lower:
@@ -82,6 +92,46 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             await _handle_generate_medals(update, context)
         else:
             await _handle_ai_query(update, context)
+    elif _should_evaluate_interjection(message.chat_id):
+        task = asyncio.create_task(_interject(context, message.chat_id))
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
+
+
+def _record_activity(chat_id: int) -> None:
+    window = settings.ai_interject_window_seconds
+    now = time.monotonic()
+    q = _recent_activity[chat_id]
+    q.append(now)
+    while q and now - q[0] > window:
+        q.popleft()
+
+
+def _should_evaluate_interjection(chat_id: int) -> bool:
+    """Cheap gate: enough messages in the window and the cooldown has passed."""
+    if not settings.ai_interject_enabled:
+        return False
+    if len(_recent_activity[chat_id]) < settings.ai_interject_messages:
+        return False
+    now = time.monotonic()
+    last = _last_interject_eval.get(chat_id)
+    if last is not None and now - last < settings.ai_interject_cooldown_minutes * 60:
+        return False
+    _last_interject_eval[chat_id] = now
+    return True
+
+
+async def _interject(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
+    ai_service = context.bot_data.get("ai_service")
+    if ai_service is None:
+        return
+    try:
+        remark = await ai_service.maybe_interject(chat_id)
+        logger.info("Interjection evaluated", chat_id=chat_id, spoke=bool(remark))
+        if remark:
+            await context.bot.send_message(chat_id=chat_id, text=remark)
+    except Exception as exc:
+        logger.error("Interjection failed", error=str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -122,10 +172,25 @@ async def _resolve_nickname(user_id: Optional[int], parsed_nickname: Optional[st
 # ---------------------------------------------------------------------------
 
 
-def _is_bot_mentioned(message, bot_username: str) -> bool:
-    """Return True if the bot is explicitly @mentioned in the message."""
+def _is_bot_mentioned(message, bot_username: str, bot_id: Optional[int] = None) -> bool:
+    """Return True if the message is addressed to the bot.
+
+    Addressed means: an @mention entity, a plain-text @BotName (Telegram does not
+    always attach an entity), or a reply to one of the bot's own messages.
+    """
     text = message.text or message.caption or ""
     entities = message.entities or message.caption_entities or []
+
+    reply = getattr(message, "reply_to_message", None)
+    if (
+        bot_id is not None
+        and reply is not None
+        and reply.from_user is not None
+        and reply.from_user.id == bot_id
+    ):
+        return True
+    if re.search(rf"@{re.escape(bot_username)}\b", text, flags=re.IGNORECASE):
+        return True
     for entity in entities:
         if entity.type == "mention":
             mention = text[entity.offset: entity.offset + entity.length]
@@ -256,6 +321,14 @@ async def _handle_ai_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     question = _strip_bot_mention(message.text, context.bot.username)
     if not question:
         return
+
+    # Give the model the message being replied to (e.g. its own previous answer).
+    replied = message.reply_to_message
+    if replied is not None and (replied.text or replied.caption):
+        who = "you (the bot)" if replied.from_user and replied.from_user.id == context.bot.id else (
+            f"@{replied.from_user.username}" if replied.from_user and replied.from_user.username else "someone"
+        )
+        question = f'[In reply to a message from {who}: "{replied.text or replied.caption}"]\n{question}'
 
     user_id = message.from_user.id if message.from_user else None
 
