@@ -15,6 +15,7 @@ class TelegramMessage(Document):
     username: Optional[str] = None
     text: str
     date: datetime
+    is_bot: bool = False
 
     class Settings:
         name = "messages"

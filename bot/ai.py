@@ -86,6 +86,27 @@ do not address your remark to anyone with a command, do not use hashtags.\
 # ---------------------------------------------------------------------------
 
 
+async def _display_names(msgs: list) -> dict:
+    """Map id(message) -> "@username (#nick)" so the model can link chat and reports."""
+    user_ids = {m.user_id for m in msgs if m.user_id is not None}
+    nicks: dict = {}
+    if user_ids:
+        try:
+            users = await TelegramUser.find({"user_id": {"$in": list(user_ids)}}).to_list()
+            nicks = {u.user_id: u.nickname for u in users}
+        except Exception as exc:
+            logger.warning("Failed to load nicknames", error=str(exc))
+    out = {}
+    for m in msgs:
+        if getattr(m, "is_bot", False):
+            out[id(m)] = "[bot]"
+            continue
+        name = f"@{m.username or '?'}"
+        nick = nicks.get(m.user_id)
+        out[id(m)] = f"{name} (#{nick})" if nick else name
+    return out
+
+
 class AIService:
     def __init__(
         self,
@@ -130,6 +151,11 @@ class AIService:
         logger.info(".. using contexts and nickname", contexts=contexts, nickname=nickname)
 
         context_text = await self._fetch_context(contexts, nickname)
+        if "message_history" not in contexts:
+            # Always give the model the tail of the conversation so follow-ups
+            # ("а у него?", "почему?") make sense even if the router said "none".
+            recent = await self._fetch_message_history(limit=15, title="Recent chat messages")
+            context_text = "\n\n".join(p for p in (recent, context_text) if p)
         return await self._answer(question, context_text)
 
     async def maybe_interject(self, chat_id: int) -> Optional[str]:
@@ -142,8 +168,9 @@ class AIService:
         )
         if not msgs:
             return None
+        names = await _display_names(msgs)
         transcript = "\n".join(
-            f"[{m.date.strftime('%H:%M')}] @{m.username or '?'}: {m.text}"
+            f"[{m.date.strftime('%H:%M')}] {names[id(m)]}: {m.text}"
             for m in reversed(msgs)
         )
         today = datetime.now(timezone.utc).strftime("%d.%m.%Y")
@@ -214,16 +241,19 @@ class AIService:
                 logger.error("Failed to fetch context", context=ctx, error=str(exc))
         return "\n\n".join(parts)
 
-    async def _fetch_message_history(self) -> str:
-        msgs = await TelegramMessage.find().sort("-date").limit(200).to_list()
+    async def _fetch_message_history(
+        self, limit: int = 200, title: str = "Channel messages (last 24 h)"
+    ) -> str:
+        msgs = await TelegramMessage.find().sort("-date").limit(limit).to_list()
         if not msgs:
             return "No messages in the last 24 hours."
+        names = await _display_names(msgs)
         lines = [
-            f"[{m.date.strftime('%d.%m %H:%M')}] @{m.username or '?'}: {m.text}"
+            f"[{m.date.strftime('%d.%m %H:%M')}] {names[id(m)]}: {m.text}"
             for m in reversed(msgs)
         ]
         logger.info("Fetched message history", lines_count=len(lines))
-        return "Channel messages (last 24 h):\n" + "\n".join(lines)
+        return f"{title} (names are @telegram-username (#report-nickname); the bot itself is marked [bot]):\n" + "\n".join(lines)
 
     async def _fetch_step_reports(self, nickname: Optional[str]) -> str:
         since = datetime.now(timezone.utc) - timedelta(days=30)

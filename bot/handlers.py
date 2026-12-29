@@ -49,7 +49,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         logger.info("Empty message text")
         return
 
-    logger.info("handle_message", text=text)
+    entities = message.entities or message.caption_entities or []
+    logger.info(
+        "handle_message",
+        text=text,
+        entities=[e.type for e in entities],
+        is_reply=message.reply_to_message is not None,
+    )
 
     # Allowlist check — silently drop anything not from a configured chat.
     if settings.allowed_chat_ids and message.chat_id not in settings.allowed_chat_ids:
@@ -98,6 +104,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         task.add_done_callback(_background_tasks.discard)
 
 
+async def _send_and_store(context: ContextTypes.DEFAULT_TYPE, **kwargs):
+    """Send a message and keep it in the history, so the AI sees its own replies."""
+    sent = await context.bot.send_message(**kwargs)
+    try:
+        await TelegramMessage(
+            message_id=sent.message_id,
+            chat_id=sent.chat_id,
+            user_id=context.bot.id,
+            username=context.bot.username,
+            text=kwargs["text"],
+            date=sent.date,
+            is_bot=True,
+        ).insert()
+    except Exception as exc:
+        logger.error("Failed to save bot message to MongoDB", error=str(exc))
+    return sent
+
+
 def _record_activity(chat_id: int) -> None:
     window = settings.ai_interject_window_seconds
     now = time.monotonic()
@@ -129,7 +153,7 @@ async def _interject(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
         remark = await ai_service.maybe_interject(chat_id)
         logger.info("Interjection evaluated", chat_id=chat_id, spoke=bool(remark))
         if remark:
-            await context.bot.send_message(chat_id=chat_id, text=remark)
+            await _send_and_store(context, chat_id=chat_id, text=remark)
     except Exception as exc:
         logger.error("Interjection failed", error=str(exc))
 
@@ -348,7 +372,8 @@ async def _handle_ai_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         logger.error("AI query failed", error=str(exc))
         answer = "Произошла ошибка при обращении к ИИ."
 
-    await context.bot.send_message(
+    await _send_and_store(
+        context,
         chat_id=message.chat_id,
         text=answer,
         reply_to_message_id=message.message_id,
